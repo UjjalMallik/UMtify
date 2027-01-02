@@ -575,8 +575,18 @@ object SourceResolver {
     @Volatile
     var playheadStarvingProbe: (() -> Boolean)? = null
 
-    internal fun backgroundWorkThrottled(): Boolean =
-        playheadStarvingProbe?.invoke() == true
+    /**
+     * Main-thread-only probe, invoked on Main: callers are IO
+     * drain/prefetch/warm coroutines, and the probe reads
+     * ExoPlayer getters — invoking it synchronously there
+     * crashed with Player accessed on wrong thread
+     * (DefaultDispatcher-worker). No deadlock: every caller
+     * is detached/fire-and-forget, none joined by Main.
+     */
+    internal suspend fun backgroundWorkThrottled(): Boolean =
+        withContext(Dispatchers.Main) {
+            playheadStarvingProbe?.invoke() == true
+        }
 
     /**
      * Identity of the track currently playing, noted by

@@ -27,9 +27,10 @@ class AudioP0P1Test {
         position: Long = 61_000,
         codecOk: Boolean? = null,
         ended: Boolean = false,
+        ready: Boolean = true,
     ) = LosslessPolicy.swapProof(
         playerError = false,
-        stateReady = true,
+        stateReady = ready,
         stateEnded = ended,
         durationMs = 200_000,
         previousDurationMs = 200_000,
@@ -54,10 +55,18 @@ class AudioP0P1Test {
             proof(buffered = 62_000, position = 61_000),
         )
         assertEquals(LosslessPolicy.SwapProof.PROVED, proof())
-        // Measured codec contradicting the claim reverts.
+        // Measured codec contradicting the claim reverts once
+        // the swapped stream is READY (served).
         assertEquals(
             LosslessPolicy.SwapProof.REVERT,
             proof(codecOk = false),
+        )
+        // Before READY the renderer still names the outgoing
+        // codec: a stale lossy reading must wait, never revert
+        // a healthy cold FLAC open at the first proof tick.
+        assertEquals(
+            LosslessPolicy.SwapProof.WAITING,
+            proof(codecOk = false, ready = false),
         )
         // Early end reverts; end at the track length proves.
         assertEquals(
@@ -286,5 +295,23 @@ class AudioP0P1Test {
         }
         assertEquals(second.url, swapped?.url)
         assertEquals(listOf(first.url, second.url), tried)
+    }
+
+    @Test
+    fun `gate reason never masks tier behind not validated`() {
+        val reason = LosslessPolicy.losslessGateClosedReason(
+            metered = true,
+            wifiTier = com.music.bitchord.data.settings.AudioQuality.LOSSLESS,
+            cellularTier = com.music.bitchord.data.settings.AudioQuality.HIGH,
+            effectiveTier = com.music.bitchord.data.settings.AudioQuality.HIGH,
+            losslessStreamingEnabled = true,
+            manualOfflineMode = false,
+            internetValidated = false,
+        )
+        assertEquals(
+            "Fallback reason: network metered: mobile tier High; " +
+                "network not validated; lossless bypassed",
+            reason,
+        )
     }
 }

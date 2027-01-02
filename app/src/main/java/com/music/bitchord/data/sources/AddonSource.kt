@@ -9,6 +9,7 @@ import com.music.bitchord.data.sources.addon.AddonNotFound
 import com.music.bitchord.data.sources.addon.AddonStream
 import com.music.bitchord.data.sources.addon.AddonTrack
 import com.music.bitchord.playback.StreamContainer
+import com.music.bitchord.playback.audio.LosslessOutput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Collections
@@ -79,8 +80,20 @@ class AddonSource(
      */
     private fun shutOut(what: String): Boolean {
         if (forDownload) return false
-        if (!live.awaitsLosslessOutput) return false
-        TrackLog.d(TAG, "${config.displayName}: no lossless output connected; not asking it for $what")
+        // Admission parity with SourceRegistry.active(): a
+        // checkValidLossless addon (Deezer) feeds playback
+        // whenever the lossless gate is open, even without a
+        // lossless output. The registry admitted it and built
+        // the job; this gate silently returned empty, so the
+        // picker listed FLAC the hunt could never refresh.
+        if (SourceRegistry.playbackAdmitted(
+                live, LosslessOutput.capable,
+                SourceRegistry.losslessGateOpen(),
+            )
+        ) {
+            return false
+        }
+        TrackLog.d(TAG, "${config.displayName}: no lossless output connected and lossless gate closed; not asking it for $what")
         return true
     }
 

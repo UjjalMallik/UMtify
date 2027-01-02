@@ -96,7 +96,7 @@ object AudioCache {
      * track over the same link is what keeps a stuttering
      * playhead from ever rebuilding its buffer.
      */
-    internal fun backgroundWorkThrottled(): Boolean =
+    internal suspend fun backgroundWorkThrottled(): Boolean =
         SourceResolver.backgroundWorkThrottled()
 
     /**

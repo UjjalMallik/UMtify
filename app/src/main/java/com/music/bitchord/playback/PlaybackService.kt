@@ -7101,6 +7101,24 @@ class PlaybackService : MediaLibraryService() {
             TrackLog.d("BitChord", "manual upgrade ignored for $mediaId: upgrade already running", about = mediaId)
             return
         }
+        // Gate closed: exact reason, song keeps playing, and
+        // nothing is burned — no cooldown, no cleared settled
+        // verdict that the sampler would turn into a lossy-only
+        // hunt on a connection that cannot upgrade losslessly.
+        val gateReason = AppSettings.losslessGateClosedReason()
+        if (gateReason != null) {
+            val playingFormat = LosslessPolicy.effectivePlayingFormat(
+                StreamChoice.of(mediaId)?.format
+                    ?: NerdStats.declaredFormat(mediaId),
+                NerdStats.measuredFormat(mediaId),
+                measuredIsCurrent = audioFormatFor == mediaId,
+            )
+            if (playingFormat?.isLossless != true) {
+                QualityUpgrade.markGateSettled(mediaId)
+                NerdStats.setLosslessUpgradeStatus(mediaId, gateReason)
+                return
+            }
+        }
         val remaining = manualUpgradeThrottle.tryAcquire(SystemClock.elapsedRealtime())
         if (remaining > 0) {
             TrackLog.d(
@@ -7690,6 +7708,14 @@ class PlaybackService : MediaLibraryService() {
                     putBoolean(EXTRA_QUALITY_UPGRADED, true)
                 })
                 .build()
+            // The renderer still names the outgoing codec until
+            // it decodes the incoming stream; same mediaId means
+            // audioFormatFor would keep vouching for the old
+            // format and proof would revert a healthy FLAC as
+            // lossy. Clear it: unmeasured until a post-swap
+            // format event stamps it again.
+            audioFormatFor = null
+            currentAudioInputFormat = null
             player.replaceMediaItem(
                 player.currentMediaItemIndex,
                 swapTargetNow.item.buildUpon()
@@ -9203,11 +9229,12 @@ class PlaybackService : MediaLibraryService() {
             about = mediaId,
         )
         QualityUpgrade.forget(mediaId)
-        QualityUpgrade.refuseUpgrades(mediaId)
-        // The failed replacement must not be re-served by a
-        // re-resolve of the reverted item, same as fallback.
+        // Candidate-scoped failure only: the URL is tombstoned
+        // above, but the track is NOT refused for the session
+        // and substitutes are NOT refused — the next ranked
+        // provider (Qobuz after Deezer) must still get its
+        // swap instead of inheriting one candidate's poison.
         item.localConfiguration?.uri?.getQueryParameter("v")?.let {
-            StreamChoice.refuseSubstitutes(it)
             StreamChoice.forget(it)
         }
         StreamChoice.clearDownloadCandidate(mediaId)
@@ -9234,6 +9261,8 @@ class PlaybackService : MediaLibraryService() {
                 "staying on previous stream",
         )
         swappingMediaId = mediaId
+        audioFormatFor = null
+        currentAudioInputFormat = null
         val abandoned = item.localConfiguration?.uri
         player.replaceMediaItem(
             player.currentMediaItemIndex,
@@ -10967,6 +10996,13 @@ class PlaybackService : MediaLibraryService() {
      * (prefetch, drain, hunt, analysis) yields to it.
      */
     private fun playheadStarvingNow(): Boolean {
+        // Player getters are Main-only; a future synchronous
+        // off-main caller degrades to no-throttle, never crash.
+        if (android.os.Looper.myLooper() !=
+            android.os.Looper.getMainLooper()
+        ) {
+            return false
+        }
         val exoPlayer = player ?: return false
         return LosslessPolicy.playheadStarving(
             playWhenReady = exoPlayer.playWhenReady,
@@ -13102,6 +13138,7 @@ class PlaybackService : MediaLibraryService() {
             runCatching { cancelTransportFades(restoreVolume = true) }
             runCatching { scope.cancel() }
             runCatching { QueueShuffle.isCrossfadeTransitioning = null }
+            SourceResolver.playheadStarvingProbe = null
             runCatching { crossfade?.release() }
             crossfade = null
             runCatching { mediaSession?.release() }
@@ -14276,8 +14313,9 @@ class PlaybackService : MediaLibraryService() {
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
-        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future(Dispatchers.IO) {
-            // 1. If player currently holds items in its queue, resume from it
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
+            // Player reads on Main (scope dispatcher); the IO
+            // future crashed resumption with wrong-thread access.
             val activePlayer = player
             if (activePlayer != null && activePlayer.mediaItemCount > 0) {
                 val currentItems = (0 until activePlayer.mediaItemCount).map { activePlayer.getMediaItemAt(it) }
@@ -14291,7 +14329,9 @@ class PlaybackService : MediaLibraryService() {
             }
 
             // 2. Fallback to local downloaded songs (offline-ready)
-            val downloaded = Downloads.getDownloadedSongs(this@PlaybackService)
+            val downloaded = withContext(Dispatchers.IO) {
+                Downloads.getDownloadedSongs(this@PlaybackService)
+            }
             if (downloaded.isNotEmpty()) {
                 val items = downloaded.map { it.toMediaItem() }
                 return@future MediaSession.MediaItemsWithStartPosition(
@@ -14302,7 +14342,9 @@ class PlaybackService : MediaLibraryService() {
             }
 
             // 3. Fallback to device local music
-            val localSongs = LocalMediaRepository.getLocalMusic(this@PlaybackService)
+            val localSongs = withContext(Dispatchers.IO) {
+                LocalMediaRepository.getLocalMusic(this@PlaybackService)
+            }
             if (localSongs.isNotEmpty()) {
                 val items = localSongs.map { it.toMediaItem() }
                 return@future MediaSession.MediaItemsWithStartPosition(

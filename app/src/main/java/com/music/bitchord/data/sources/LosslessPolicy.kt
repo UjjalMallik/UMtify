@@ -924,7 +924,11 @@ object LosslessPolicy {
         // depth past the selected tier): the file that arrived
         // is not the file that was swapped for. Unknown (null)
         // never reverts on suspicion.
-        if (codecOk == false) return SwapProof.REVERT
+        // Only a READY (served) stream's measured codec may
+        // revert: before READY the renderer still names the
+        // outgoing stream's codec, so a cold FLAC open read as
+        // lossy and healthy swaps reverted at the first tick.
+        if (codecOk == false && stateReady) return SwapProof.REVERT
         if (stateEnded) {
             val nearEnd = (previousDurationMs > 0 &&
                 positionMs >= previousDurationMs - maxOf(slackMs, 2_000L)) ||
@@ -1318,10 +1322,6 @@ object LosslessPolicy {
             // genuinely dead network.
             return null
         }
-        if (!internetValidated) {
-            return "Fallback reason: network not validated " +
-                "(no INTERNET+VALIDATED); lossless bypassed"
-        }
         val chosenTier = if (metered == true) cellularTier else wifiTier
         val parts = mutableListOf<String>()
         when {
@@ -1337,6 +1337,12 @@ object LosslessPolicy {
         }
         if (!losslessStreamingEnabled) {
             parts += "Lossless streaming is off"
+        }
+        if (!internetValidated) {
+            // Additional fact, never a mask: the tier/switch
+            // reason above is the cause; unvalidated alone
+            // does not close the gate.
+            parts += "network not validated"
         }
         if (parts.isEmpty()) {
             parts += "active network tier ${effectiveTier.label}"
